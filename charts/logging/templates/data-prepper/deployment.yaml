@@ -1,0 +1,93 @@
+{{- if .Values.dataPrepper.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-data-prepper
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    app: {{ .Release.Name }}-data-prepper
+    {{- include "logging.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.dataPrepper.replicaCount }}
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}-data-prepper
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app: {{ .Release.Name }}-data-prepper
+        {{- include "logging.labels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/data-prepper/configmap.yaml") . | sha256sum }}
+        checksum/secret: {{ include (print $.Template.BasePath "/data-prepper/secret.yaml") . | sha256sum }}
+    spec:
+      terminationGracePeriodSeconds: 30
+      {{- if .Values.kafka.enabled }}
+      initContainers:
+        - name: wait-for-kafka
+          image: busybox:1.36
+          command:
+            - /bin/sh
+            - -c
+            - |
+              until nc -z {{ .Release.Name }}-kafka {{ .Values.kafka.service.port }} 2>/dev/null; do
+                echo "Waiting for Kafka..."
+                sleep 5
+              done
+              echo "Kafka is ready"
+      {{- end }}
+      containers:
+        - name: data-prepper
+          image: "{{ .Values.dataPrepper.image.repository }}:{{ .Values.dataPrepper.image.tag }}"
+          imagePullPolicy: {{ .Values.dataPrepper.image.pullPolicy }}
+          env:
+            - name: OPENSEARCH_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-data-prepper-opensearch
+                  key: opensearch-username
+            - name: OPENSEARCH_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-data-prepper-opensearch
+                  key: opensearch-password
+            - name: JAVA_OPTS
+              value: {{ .Values.dataPrepper.jvmOptions | quote }}
+          ports:
+            - name: admin
+              containerPort: {{ .Values.dataPrepper.service.port }}
+            - name: peer
+              containerPort: 4994
+          livenessProbe:
+            httpGet:
+              path: /list
+              port: admin
+            initialDelaySeconds: {{ .Values.dataPrepper.probe.initialDelaySeconds }}
+            periodSeconds: {{ .Values.dataPrepper.probe.periodSeconds }}
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /list
+              port: admin
+            initialDelaySeconds: {{ .Values.dataPrepper.probe.initialDelaySeconds }}
+            periodSeconds: {{ .Values.dataPrepper.probe.periodSeconds }}
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.dataPrepper.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /usr/share/data-prepper/pipelines/pipelines.yaml
+              subPath: pipelines.yaml
+            - name: config
+              mountPath: /usr/share/data-prepper/config/data-prepper-config.yaml
+              subPath: data-prepper-config.yaml
+      volumes:
+        - name: config
+          configMap:
+            name: {{ .Release.Name }}-data-prepper
+{{- end }}

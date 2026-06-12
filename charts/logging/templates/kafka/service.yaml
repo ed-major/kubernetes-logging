@@ -1,0 +1,18 @@
+{{- if .Values.kafka.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-kafka
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    app: {{ .Release.Name }}-kafka
+    {{- include "logging.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: {{ .Release.Name }}-kafka
+  ports:
+    - name: kafka
+      port: {{ .Values.kafka.service.port }}
+      targetPort: kafka
+
+{{- end }}

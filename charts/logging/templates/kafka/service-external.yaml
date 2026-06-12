@@ -1,0 +1,34 @@
+{{- if and .Values.kafka.enabled .Values.kafka.externalAccess.enabled }}
+{{- range $i, $e := until (.Values.kafka.replicaCount | int) }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $.Release.Name }}-kafka-external-{{ $i }}
+  namespace: {{ $.Values.global.namespace }}
+  labels:
+    app: {{ $.Release.Name }}-kafka
+    kafka-broker-id: {{ $i | quote }}
+    {{- include "logging.labels" $ | nindent 4 }}
+  {{- if and (eq $.Values.kafka.externalAccess.type "LoadBalancer") $.Values.kafka.externalAccess.loadBalancer.annotations }}
+  annotations:
+    {{- toYaml $.Values.kafka.externalAccess.loadBalancer.annotations | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ $.Values.kafka.externalAccess.type }}
+  {{- if and (eq $.Values.kafka.externalAccess.type "LoadBalancer") (gt (len $.Values.kafka.externalAccess.loadBalancer.ips) $i) }}
+  loadBalancerIP: {{ index $.Values.kafka.externalAccess.loadBalancer.ips $i }}
+  {{- end }}
+  # Pin to a specific broker pod via the StatefulSet's stable label
+  selector:
+    app: {{ $.Release.Name }}-kafka
+    statefulset.kubernetes.io/pod-name: {{ $.Release.Name }}-kafka-{{ $i }}
+  ports:
+    - name: kafka-external
+      port: 9093
+      targetPort: kafka-external
+      {{- if and (eq $.Values.kafka.externalAccess.type "NodePort") (gt (len $.Values.kafka.externalAccess.nodePorts) $i) }}
+      nodePort: {{ index $.Values.kafka.externalAccess.nodePorts $i }}
+      {{- end }}
+{{- end }}
+{{- end }}

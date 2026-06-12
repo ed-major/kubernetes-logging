@@ -1,0 +1,14 @@
+apiVersion: v2
+name: logging
+description: Log collection stack — Fluent Bit -> Kafka -> Data Prepper -> OpenSearch (external)
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+keywords:
+  - logging
+  - fluent-bit
+  - kafka
+  - data-prepper
+  - opensearch
+maintainers:
+  - name: platform-team

@@ -1,0 +1,56 @@
+# Production overrides — apply with:
+#   helm upgrade --install logging . -f values.yaml -f values-production.yaml \
+#     --set opensearch.password="$OPENSEARCH_PASSWORD"
+
+opensearch:
+  hosts:
+    - "https://your-opensearch-host:9200"
+  username: "admin"
+  # Pass via --set or external secret manager
+  password: ""
+  insecureDisableVerification: false
+  indexPrefix: "k8s-logs"
+
+kafka:
+  replicaCount: 3
+  topicPartitions: 9
+  topicReplicationFactor: 3
+  storage:
+    size: 50Gi
+    storageClassName: "fast-ssd"
+  resources:
+    requests:
+      cpu: 1000m
+      memory: 2Gi
+    limits:
+      cpu: 4000m
+      memory: 4Gi
+  jvmOptions: "-Xms1g -Xmx2g"
+
+zookeeper:
+  replicaCount: 3
+  storage:
+    size: 10Gi
+    storageClassName: "fast-ssd"
+
+fluentBit:
+  resources:
+    requests:
+      cpu: 200m
+      memory: 256Mi
+    limits:
+      cpu: 1000m
+      memory: 512Mi
+
+dataPrepper:
+  replicaCount: 3
+  workers: 8
+  batchSize: 250
+  resources:
+    requests:
+      cpu: 1000m
+      memory: 2Gi
+    limits:
+      cpu: 4000m
+      memory: 4Gi
+  jvmOptions: "-Xms1g -Xmx2g"

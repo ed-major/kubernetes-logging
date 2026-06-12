@@ -1,0 +1,174 @@
+{{- if .Values.kafka.enabled }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}-kafka
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    app: {{ .Release.Name }}-kafka
+    {{- include "logging.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ .Release.Name }}-kafka-headless
+  replicas: {{ .Values.kafka.replicaCount }}
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}-kafka
+  updateStrategy:
+    type: RollingUpdate
+  podManagementPolicy: Parallel
+  template:
+    metadata:
+      labels:
+        app: {{ .Release.Name }}-kafka
+        {{- include "logging.labels" . | nindent 8 }}
+    spec:
+      terminationGracePeriodSeconds: 60
+      initContainers:
+        # Wait for Zookeeper to be fully ready before starting Kafka
+        - name: wait-for-zookeeper
+          image: busybox:1.36
+          command:
+            - /bin/sh
+            - -c
+            - |
+              until echo ruok | nc {{ .Release.Name }}-zookeeper {{ .Values.zookeeper.service.port }} 2>/dev/null | grep -q imok; do
+                echo "Waiting for Zookeeper..."
+                sleep 3
+              done
+              echo "Zookeeper is ready"
+      containers:
+        - name: kafka
+          image: "{{ .Values.kafka.image.repository }}:{{ .Values.kafka.image.tag }}"
+          imagePullPolicy: {{ .Values.kafka.image.pullPolicy }}
+          env:
+            - name: KAFKA_CFG_ZOOKEEPER_CONNECT
+              value: {{ include "logging.zookeeperConnect" . | quote }}
+            - name: KAFKA_CFG_BROKER_ID
+              # Derived from pod ordinal
+              value: ""
+            - name: KAFKA_CFG_LISTENERS
+              {{- if .Values.kafka.externalAccess.enabled }}
+              value: "INTERNAL://:{{ .Values.kafka.service.port }},EXTERNAL://:9093"
+              {{- else }}
+              value: "INTERNAL://:{{ .Values.kafka.service.port }}"
+              {{- end }}
+            - name: KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP
+              {{- if .Values.kafka.externalAccess.enabled }}
+              value: "INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT"
+              {{- else }}
+              value: "INTERNAL:PLAINTEXT"
+              {{- end }}
+            - name: KAFKA_CFG_INTER_BROKER_LISTENER_NAME
+              value: "INTERNAL"
+            - name: MY_POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            {{- if .Values.kafka.externalAccess.enabled }}
+            - name: KAFKA_EXTERNAL_HOSTNAME
+              value: {{ .Values.kafka.externalAccess.externalHostname | quote }}
+            - name: KAFKA_EXTERNAL_NODEPORTS
+              value: {{ join "," .Values.kafka.externalAccess.nodePorts | quote }}
+            - name: KAFKA_EXTERNAL_LB_IPS
+              value: {{ join "," .Values.kafka.externalAccess.loadBalancer.ips | quote }}
+            {{- end }}
+            - name: KAFKA_CFG_LOG_RETENTION_MS
+              value: {{ .Values.kafka.retentionMs | quote }}
+            - name: KAFKA_CFG_LOG_DIRS
+              value: "/bitnami/kafka/data"
+            - name: KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE
+              value: "true"
+            - name: KAFKA_CFG_NUM_PARTITIONS
+              value: {{ .Values.kafka.topicPartitions | quote }}
+            - name: KAFKA_CFG_DEFAULT_REPLICATION_FACTOR
+              value: {{ .Values.kafka.topicReplicationFactor | quote }}
+            - name: KAFKA_CFG_OFFSETS_TOPIC_REPLICATION_FACTOR
+              value: {{ .Values.kafka.topicReplicationFactor | quote }}
+            - name: KAFKA_CFG_TRANSACTION_STATE_LOG_REPLICATION_FACTOR
+              value: {{ .Values.kafka.topicReplicationFactor | quote }}
+            - name: KAFKA_CFG_TRANSACTION_STATE_LOG_MIN_ISR
+              value: "2"
+            - name: KAFKA_CFG_MESSAGE_MAX_BYTES
+              value: "1048576"
+            - name: KAFKA_HEAP_OPTS
+              value: {{ .Values.kafka.jvmOptions | quote }}
+            - name: ALLOW_PLAINTEXT_LISTENER
+              value: "yes"
+          command:
+            - /bin/bash
+            - -c
+            - |
+              MY_INDEX=$((${HOSTNAME##*-}))
+              export KAFKA_CFG_BROKER_ID=${MY_INDEX}
+              INTERNAL_ADDR="${MY_POD_NAME}.{{ .Release.Name }}-kafka-headless.{{ .Values.global.namespace }}.svc.cluster.local:{{ .Values.kafka.service.port }}"
+              {{- if .Values.kafka.externalAccess.enabled }}
+              if [ -n "${KAFKA_EXTERNAL_LB_IPS}" ]; then
+                # LoadBalancer: pick this broker's IP from the comma-separated list
+                MY_EXTERNAL_HOST=$(echo "${KAFKA_EXTERNAL_LB_IPS}" | tr ',' '\n' | sed -n "$((MY_INDEX+1))p")
+                MY_EXTERNAL_ADDR="${MY_EXTERNAL_HOST}:9093"
+              else
+                # NodePort (or LB without static IPs): hostname + per-broker port
+                MY_NODEPORT=$(echo "${KAFKA_EXTERNAL_NODEPORTS}" | tr ',' '\n' | sed -n "$((MY_INDEX+1))p")
+                MY_EXTERNAL_ADDR="${KAFKA_EXTERNAL_HOSTNAME}:${MY_NODEPORT}"
+              fi
+              export KAFKA_CFG_ADVERTISED_LISTENERS="INTERNAL://${INTERNAL_ADDR},EXTERNAL://${MY_EXTERNAL_ADDR}"
+              {{- else }}
+              export KAFKA_CFG_ADVERTISED_LISTENERS="INTERNAL://${INTERNAL_ADDR}"
+              {{- end }}
+              exec /opt/bitnami/scripts/kafka/run.sh
+          ports:
+            - name: kafka
+              containerPort: {{ .Values.kafka.service.port }}
+            {{- if .Values.kafka.externalAccess.enabled }}
+            - name: kafka-external
+              containerPort: 9093
+            {{- end }}
+          livenessProbe:
+            exec:
+              command:
+                - /bin/bash
+                - -c
+                - |
+                  /opt/bitnami/kafka/bin/kafka-topics.sh \
+                    --bootstrap-server localhost:{{ .Values.kafka.service.port }} \
+                    --list > /dev/null 2>&1
+            initialDelaySeconds: 40
+            periodSeconds: 20
+            failureThreshold: 3
+          readinessProbe:
+            exec:
+              command:
+                - /bin/bash
+                - -c
+                - |
+                  /opt/bitnami/kafka/bin/kafka-topics.sh \
+                    --bootstrap-server localhost:{{ .Values.kafka.service.port }} \
+                    --list > /dev/null 2>&1
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.kafka.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /bitnami/kafka
+            - name: init-scripts
+              mountPath: /docker-entrypoint-initdb.d
+      volumes:
+        - name: init-scripts
+          configMap:
+            name: {{ .Release.Name }}-kafka-init
+            defaultMode: 0755
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- if .Values.kafka.storage.storageClassName }}
+        storageClassName: {{ .Values.kafka.storage.storageClassName | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.kafka.storage.size }}
+
+{{- end }}

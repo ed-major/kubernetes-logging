@@ -1,0 +1,39 @@
+# CI test values — validates all three parsing customization mechanisms
+fluentBit:
+  extraParsers:
+    - name: myapp-json
+      format: json
+      timeKey: ts
+      timeFormat: "%Y-%m-%dT%H:%M:%S.%LZ"
+      timeKeep: "On"
+    - name: myapp-access
+      format: regex
+      regex: '^(?<level>\w+)\s+\[(?<time>[^\]]+)\]\s+(?<message>.*)$'
+      timeKey: time
+      timeFormat: "%Y-%m-%d %H:%M:%S"
+
+  multilineParsers:
+    - name: java-multiline
+      type: regex
+      flushTimeout: 1000
+      rules:
+        - state: start_state
+          regex: '/\d{4}-\d{2}-\d{2}/'
+          next: java_after_date
+        - state: java_after_date
+          regex: '/^(\s+at|Caused by|Exception)/'
+          next: java_after_date
+
+  extraFilters: |
+    [FILTER]
+        Name    grep
+        Match   kube.*
+        Exclude message /^(GET|HEAD) \/health/
+
+  luaScripts:
+    normalize_level.lua: |
+      function normalize_level(tag, timestamp, record)
+        local level = record["level"] or record["severity"] or "info"
+        record["log_level"] = string.lower(level)
+        return 1, timestamp, record
+      end

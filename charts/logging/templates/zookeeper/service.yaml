@@ -1,0 +1,18 @@
+{{- if .Values.kafka.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-zookeeper
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    app: {{ .Release.Name }}-zookeeper
+    {{- include "logging.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: {{ .Release.Name }}-zookeeper
+  ports:
+    - name: client
+      port: {{ .Values.zookeeper.service.port }}
+      targetPort: client
+
+{{- end }}

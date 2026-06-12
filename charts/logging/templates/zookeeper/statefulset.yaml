@@ -1,0 +1,93 @@
+{{- if .Values.kafka.enabled }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}-zookeeper
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    app: {{ .Release.Name }}-zookeeper
+    {{- include "logging.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ .Release.Name }}-zookeeper-headless
+  replicas: {{ .Values.zookeeper.replicaCount }}
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}-zookeeper
+  updateStrategy:
+    type: RollingUpdate
+  podManagementPolicy: Parallel
+  template:
+    metadata:
+      labels:
+        app: {{ .Release.Name }}-zookeeper
+        {{- include "logging.labels" . | nindent 8 }}
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: zookeeper
+          image: "{{ .Values.zookeeper.image.repository }}:{{ .Values.zookeeper.image.tag }}"
+          imagePullPolicy: {{ .Values.zookeeper.image.pullPolicy }}
+          env:
+            - name: ZOO_MY_ID
+              # Derived from pod ordinal index
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: ZOO_SERVERS
+              value: {{ include "logging.zookeeperServers" . | quote }}
+            - name: ZOO_CFG_EXTRA
+              value: "metricsProvider.className=org.apache.zookeeper.metrics.prometheus.PrometheusMetricsProvider"
+            - name: JVMFLAGS
+              value: {{ .Values.zookeeper.jvmOptions | quote }}
+            - name: ZOO_TICK_TIME
+              value: "2000"
+            - name: ZOO_INIT_LIMIT
+              value: "10"
+            - name: ZOO_SYNC_LIMIT
+              value: "5"
+            - name: ALLOW_ANONYMOUS_LOGIN
+              value: "yes"
+          ports:
+            - name: client
+              containerPort: 2181
+            - name: follower
+              containerPort: 2888
+            - name: election
+              containerPort: 3888
+          # Override MY_ID from pod name ordinal
+          command:
+            - /bin/bash
+            - -c
+            - |
+              export ZOO_MY_ID=$((${HOSTNAME##*-} + 1))
+              exec /opt/bitnami/scripts/zookeeper/run.sh
+          livenessProbe:
+            exec:
+              command: ["/bin/bash", "-c", "echo ruok | nc localhost 2181 | grep imok"]
+            initialDelaySeconds: 20
+            periodSeconds: 15
+            failureThreshold: 3
+          readinessProbe:
+            exec:
+              command: ["/bin/bash", "-c", "echo ruok | nc localhost 2181 | grep imok"]
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.zookeeper.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /bitnami/zookeeper
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- if .Values.zookeeper.storage.storageClassName }}
+        storageClassName: {{ .Values.zookeeper.storage.storageClassName | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.zookeeper.storage.size }}
+
+{{- end }}

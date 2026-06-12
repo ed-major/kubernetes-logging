@@ -1,0 +1,39 @@
+{{- if .Values.kafka.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-kafka-init
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    app: {{ .Release.Name }}-kafka
+    {{- include "logging.labels" . | nindent 4 }}
+data:
+  # Runs after Kafka starts — creates the topic if it doesn't exist
+  init-topic.sh: |
+    #!/bin/bash
+    set -e
+    KAFKA_BIN=/opt/bitnami/kafka/bin
+    BOOTSTRAP="{{ include "logging.kafkaBootstrap" . }}"
+    TOPIC="{{ .Values.kafka.topic }}"
+    PARTITIONS="{{ .Values.kafka.topicPartitions }}"
+    REPLICATION="{{ .Values.kafka.topicReplicationFactor }}"
+    RETENTION="{{ .Values.kafka.retentionMs }}"
+
+    echo "Waiting for Kafka to be ready..."
+    until $KAFKA_BIN/kafka-topics.sh --bootstrap-server "$BOOTSTRAP" --list > /dev/null 2>&1; do
+      sleep 5
+    done
+
+    if ! $KAFKA_BIN/kafka-topics.sh --bootstrap-server "$BOOTSTRAP" --list | grep -q "^${TOPIC}$"; then
+      echo "Creating topic: $TOPIC"
+      $KAFKA_BIN/kafka-topics.sh --bootstrap-server "$BOOTSTRAP" \
+        --create \
+        --topic "$TOPIC" \
+        --partitions "$PARTITIONS" \
+        --replication-factor "$REPLICATION" \
+        --config retention.ms="$RETENTION"
+    else
+      echo "Topic $TOPIC already exists"
+    fi
+
+{{- end }}

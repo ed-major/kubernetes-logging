@@ -1,0 +1,80 @@
+{{- if .Values.dataPrepper.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-data-prepper
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    app: {{ .Release.Name }}-data-prepper
+    {{- include "logging.labels" . | nindent 4 }}
+data:
+  # Main pipeline configuration
+  pipelines.yaml: |
+    k8s-log-pipeline:
+      workers: {{ .Values.dataPrepper.workers }}
+      delay: "100"
+      source:
+        kafka:
+          bootstrap_servers:
+            {{- range (splitList "," (include "logging.kafkaBootstrap" .)) }}
+            - {{ . | quote }}
+            {{- end }}
+          topics:
+            - name: {{ .Values.kafka.topic | quote }}
+              group_id: {{ .Values.dataPrepper.consumerGroupId | quote }}
+              workers: {{ .Values.dataPrepper.workers }}
+              auto_offset_reset: "earliest"
+              fetch_max_bytes: 52428800
+              fetch_max_wait: 500
+              max_poll_records: 500
+          schema:
+            type: plaintext
+      processor:
+        # Parse JSON log messages coming from Fluent Bit
+        - parse_json:
+            source: "message"
+            destination: "log_parsed"
+            pointer: ""
+        # Flatten parsed JSON back to root for easier querying
+        - flatten:
+            source: "log_parsed"
+            target: ""
+        # Add ingest timestamp
+        - add_entries:
+            entries:
+              - key: "ingest_timestamp"
+                format: "%{yyyy-MM-dd'T'HH:mm:ss.SSS'Z'}"
+        # Drop empty messages
+        - drop_events:
+            drop_when: "/message == null or /message == \"\""
+      sink:
+        - opensearch:
+            hosts:
+              {{- range .Values.opensearch.hosts }}
+              - {{ . | quote }}
+              {{- end }}
+            username: "${OPENSEARCH_USERNAME}"
+            password: "${OPENSEARCH_PASSWORD}"
+            index: "{{ .Values.opensearch.indexPrefix }}-${/kubernetes/namespace_name}-%{yyyy.MM.dd}"
+            index_type: custom
+            bulk_size: 4
+            flush_timeout: 60000
+            max_retries: 20
+            {{- if .Values.opensearch.insecureDisableVerification }}
+            insecure: true
+            {{- end }}
+
+  # Data Prepper server configuration
+  data-prepper-config.yaml: |
+    ssl: false
+    peer_forwarder:
+      discovery_mode: dns
+      domain_name: "{{ .Release.Name }}-data-prepper-headless.{{ .Values.global.namespace }}.svc.cluster.local"
+      port: 4994
+      ssl: false
+      buffer_size: 512
+      batch_size: 48
+    circuit_breakers:
+      heap:
+        usage: 80%
+{{- end }}

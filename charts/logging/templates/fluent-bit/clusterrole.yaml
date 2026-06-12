@@ -1,0 +1,17 @@
+{{- if .Values.fluentBit.serviceAccount.create }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-fluent-bit
+  labels:
+    app: {{ .Release.Name }}-fluent-bit
+    {{- include "logging.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources:
+      - namespaces
+      - pods
+      - nodes
+      - nodes/proxy
+    verbs: ["get", "list", "watch"]
+{{- end }}

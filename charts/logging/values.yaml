@@ -1,0 +1,265 @@
+# ──────────────────────────────────────────────
+# Global
+# ──────────────────────────────────────────────
+global:
+  # Namespace where all resources are deployed
+  namespace: logging
+
+# ──────────────────────────────────────────────
+# OpenSearch (external, outside Kubernetes)
+# ──────────────────────────────────────────────
+opensearch:
+  # List of OpenSearch hosts (include scheme and port)
+  hosts:
+    - "https://opensearch.example.com:9200"
+  username: "admin"
+  # Set via --set opensearch.password=... or a sealed secret
+  password: "changeme"
+  # TLS verification. Set to true if using self-signed certs
+  insecureDisableVerification: false
+  # Index name pattern (supports date suffix via Data Prepper)
+  indexPrefix: "k8s-logs"
+
+# ──────────────────────────────────────────────
+# Kafka
+# ──────────────────────────────────────────────
+kafka:
+  # Set to false to skip deploying Kafka+Zookeeper and use an external broker.
+  # When disabled, set kafka.external.bootstrapServers to point Fluent Bit
+  # and Data Prepper at your external cluster.
+  enabled: true
+  # Used only when enabled=false
+  external:
+    bootstrapServers: "kafka.example.com:9092"
+
+  # Expose Kafka brokers outside the cluster via NodePort.
+  # Required when external components (e.g. Data Prepper outside k8s) need
+  # to connect to the in-cluster Kafka.
+  externalAccess:
+    enabled: false
+    # NodePort or LoadBalancer
+    type: NodePort
+
+    # ── NodePort ───────────────────────────────────────────────────────────
+    # Hostname or IP of any cluster node, reachable from outside.
+    # Each broker advertises <externalHostname>:<its nodePort> to clients.
+    externalHostname: ""
+    # One fixed NodePort per broker — length MUST equal kafka.replicaCount.
+    # Range 30000–32767. If empty, Kubernetes assigns random ports.
+    nodePorts:
+      - 32090
+      - 32091
+      - 32092
+
+    # ── LoadBalancer ───────────────────────────────────────────────────────
+    loadBalancer:
+      # Cloud provider annotations (e.g. NLB on AWS, internal LB on GCP).
+      # Example:
+      #   annotations:
+      #     service.beta.kubernetes.io/aws-load-balancer-type: nlb
+      #     service.beta.kubernetes.io/aws-load-balancer-internal: "true"
+      annotations: {}
+      # Optional: pre-assign a static IP per broker (length = replicaCount).
+      # Each broker advertises its own IP:9093 to clients.
+      # If empty, IPs are assigned dynamically — set externalHostname to a
+      # DNS name pointing to all LB IPs after the first deploy.
+      ips: []
+      # - 10.0.0.10
+      # - 10.0.0.11
+      # - 10.0.0.12
+
+  replicaCount: 3
+  image:
+    repository: bitnami/kafka
+    tag: "3.7.0"
+    pullPolicy: IfNotPresent
+  # Kafka topic that Fluent Bit writes to and Data Prepper reads from
+  topic: "k8s-logs"
+  topicPartitions: 6
+  topicReplicationFactor: 3
+  # Retention period in ms (7 days)
+  retentionMs: "604800000"
+  service:
+    port: 9092
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: 2000m
+      memory: 2Gi
+  storage:
+    size: 20Gi
+    # storageClassName: "" — leave empty to use cluster default
+    storageClassName: ""
+  jvmOptions: "-Xms512m -Xmx1g"
+
+# ──────────────────────────────────────────────
+# Zookeeper (used by Kafka)
+# ──────────────────────────────────────────────
+zookeeper:
+  replicaCount: 3
+  image:
+    repository: bitnami/zookeeper
+    tag: "3.9.2"
+    pullPolicy: IfNotPresent
+  service:
+    port: 2181
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  storage:
+    size: 5Gi
+    storageClassName: ""
+  jvmOptions: "-Xms128m -Xmx256m"
+
+# ──────────────────────────────────────────────
+# Fluent Bit
+# ──────────────────────────────────────────────
+fluentBit:
+  image:
+    repository: fluent/fluent-bit
+    tag: "3.1.4"
+    pullPolicy: IfNotPresent
+  # Tolerate all taints so Fluent Bit runs on every node (including masters)
+  tolerations:
+    - operator: Exists
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  # Namespaces to exclude from log collection (comma-separated regex)
+  excludeNamespaces: ""
+  # Extra labels to add to logs
+  extraLabels: {}
+  # Log level: error, warn, info, debug, trace
+  logLevel: info
+  # Multiline parser settings
+  multilineEnabled: true
+  # Buffer settings
+  bufferChunkSize: "512k"
+  bufferMaxSize: "5m"
+  # Kafka output settings
+  kafka:
+    rdkafkaLogConnectionClose: "false"
+    rdkafkaRequestRequiredAcks: "1"
+    rdkafkaMessageMaxBytes: "1000000"
+    # rdkafka.security.protocol: SASL_SSL  # uncomment for authenticated Kafka
+  serviceAccount:
+    create: true
+    name: ""
+
+  # ── Parsing customization ─────────────────────────────────────────────────
+
+  # Extra parsers appended to parsers.conf.
+  # Each item maps directly to a Fluent Bit [PARSER] block.
+  # Supported formats: regex, json, logfmt, ltsv
+  #
+  # Example:
+  #   extraParsers:
+  #     - name: myapp-json
+  #       format: json
+  #       timeKey: ts
+  #       timeFormat: "%Y-%m-%dT%H:%M:%S.%LZ"
+  #       timeKeep: "On"
+  #     - name: myapp-access
+  #       format: regex
+  #       regex: '^(?<level>\w+)\s+\[(?<time>[^\]]+)\]\s+(?<message>.*)$'
+  #       timeKey: time
+  #       timeFormat: "%Y-%m-%d %H:%M:%S"
+  extraParsers: []
+
+  # Multiline parsers for languages with multi-line log entries (Java, Python, Go).
+  # Appended to multiline_parsers.conf and loaded automatically.
+  # See: https://docs.fluentbit.io/manual/administration/configuring-fluent-bit/multiline-parsing
+  #
+  # Example (Java stacktrace):
+  #   multilineParsers:
+  #     - name: java-multiline
+  #       type: regex
+  #       flushTimeout: 1000
+  #       rules:
+  #         - state: start_state
+  #           regex: '/\d{4}-\d{2}-\d{2}/'
+  #           next: java_after_date
+  #         - state: java_after_date
+  #           regex: '/^(\s+at|Caused by|Exception)/'
+  #           next: java_after_date
+  multilineParsers: []
+
+  # Raw Fluent Bit [FILTER] blocks appended verbatim after the built-in filters.
+  # Use for advanced cases: Lua scripts, grep/exclude rules, nest/lift, etc.
+  #
+  # Example (drop health-check noise):
+  #   extraFilters: |
+  #     [FILTER]
+  #         Name    grep
+  #         Match   kube.*
+  #         Exclude message /^(GET|HEAD) \/health
+  #
+  #     [FILTER]
+  #         Name   lua
+  #         Match  kube.*
+  #         script /fluent-bit/scripts/normalize_level.lua
+  #         call   normalize_level
+  extraFilters: ""
+
+  # Lua scripts to mount into the Fluent Bit container.
+  # Key = filename, value = script content.
+  # Scripts are mounted at /fluent-bit/scripts/<filename>.
+  #
+  # Example:
+  #   luaScripts:
+  #     normalize_level.lua: |
+  #       function normalize_level(tag, timestamp, record)
+  #         local level = record["level"] or record["severity"] or "info"
+  #         record["log_level"] = string.lower(level)
+  #         return 1, timestamp, record
+  #       end
+  luaScripts: {}
+
+# ──────────────────────────────────────────────
+# Data Prepper
+# ──────────────────────────────────────────────
+dataPrepper:
+  # Set to false to skip deploying Data Prepper and use an external instance.
+  # Fluent Bit → Kafka pipeline is unaffected; your external Data Prepper
+  # should be configured to read from the same Kafka topic and bootstrap servers.
+  enabled: true
+  replicaCount: 2
+  image:
+    repository: opensearchproject/data-prepper
+    tag: "2.8.0"
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: 2000m
+      memory: 2Gi
+  # Consumer group ID for Kafka
+  consumerGroupId: "data-prepper-k8s-logs"
+  # How many worker threads to use in the pipeline
+  workers: 4
+  # Batch settings
+  batchSize: 125
+  batchTimeout: "PT0S"
+  # Index rotation period: daily, monthly, yearly, none
+  indexRotationPeriod: "daily"
+  # Data Prepper server (internal admin/metrics port)
+  serverPort: 4900
+  service:
+    port: 4900
+  jvmOptions: "-Xms512m -Xmx1g"
+  # Liveness/readiness probes
+  probe:
+    initialDelaySeconds: 30
+    periodSeconds: 15

@@ -1,0 +1,38 @@
+{{- if .Values.dataPrepper.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-data-prepper
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    app: {{ .Release.Name }}-data-prepper
+    {{- include "logging.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: {{ .Release.Name }}-data-prepper
+  ports:
+    - name: admin
+      port: {{ .Values.dataPrepper.service.port }}
+      targetPort: admin
+---
+# Headless service for peer-to-peer discovery between Data Prepper replicas
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-data-prepper-headless
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    app: {{ .Release.Name }}-data-prepper
+    {{- include "logging.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    app: {{ .Release.Name }}-data-prepper
+  ports:
+    - name: admin
+      port: {{ .Values.dataPrepper.service.port }}
+      targetPort: admin
+    - name: peer
+      port: 4994
+      targetPort: peer
+{{- end }}
